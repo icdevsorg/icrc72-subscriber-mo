@@ -28,6 +28,7 @@ import Candy = "mo:candy/types";
 
 import ovsfixed "mo:ovs-fixed";
 import Timer "mo:base/Timer";
+import CoreMap "mo:core/Map";
 
 module {
 
@@ -56,6 +57,8 @@ module {
   public type Stats = MigrationTypes.Current.Stats;
   public type SubscriptionUpdateRequest = OrchestrationService.SubscriptionUpdateRequest;
   public type SubscriptionUpdateResult = OrchestrationService.SubscriptionUpdateResult;
+  public type SubscriptionDeleteRequest = OrchestrationService.SubscriptionDeleteRequest;
+  public type SubscriptionDeleteResult = OrchestrationService.SubscriptionDeleteResult;
   public type Value = MigrationTypes.Current.Value;
 
   // ICRC77 Types
@@ -103,8 +106,8 @@ module {
     ClassPlusLib.ClassPlusGetter<Subscriber, State, InitArgs, Environment>(item);
   }; */
 
-  public func Init<system>(config : {
-    manager: ClassPlusLib.ClassPlusInitializationManager;
+  public func Init(config : {
+    org_icdevs_class_plus_manager: ClassPlusLib.ClassPlusInitializationManager;
     initialState: State;
     args : ?InitArgs;
     pullEnvironment : ?(() -> Environment);
@@ -122,7 +125,7 @@ module {
         D.print("pull environment is null");
       };
     };  
-    ClassPlusLib.ClassPlus<system,
+    ClassPlusLib.ClassPlus<
       Subscriber, 
       State,
       InitArgs,
@@ -150,10 +153,11 @@ module {
         };
       };
     };
+    strategy;
   };
 
 
-  public class Subscriber(stored: ?State, _caller: Principal, canister: Principal, args: ?InitArgs, environment_passed: ?Environment, storageChanged: (State) -> ()){
+  public class Subscriber(stored: ?State, _caller: Principal, canister: Principal, _args: ?InitArgs, environment_passed: ?Environment, storageChanged: (State) -> ()){
 
     public let debug_channel = {
       var handleNotification = true;
@@ -180,14 +184,26 @@ module {
       };
     };
 
-    var state : CurrentState = switch(stored){
+    let state : CurrentState = switch(stored){
       case(null) {
-        let #v0_1_0(#data(foundState)) = init(initialState(),currentStateVersion, null, canister);
-        foundState;
+        switch (init(initialState(), currentStateVersion, null, canister)) {
+          case (#v0_1_0(#data(foundState))) {
+            foundState;
+          };
+          case (_) {
+            D.trap("unexpected subscriber migration state during initialization");
+          };
+        };
       };
       case(?val) {
-        let #v0_1_0(#data(foundState)) = init(val, currentStateVersion, null, canister);
-        foundState;
+        switch (init(val, currentStateVersion, null, canister)) {
+          case (#v0_1_0(#data(foundState))) {
+            foundState;
+          };
+          case (_) {
+            D.trap("unexpected subscriber migration state during restore");
+          };
+        };
       };
     };
 
@@ -208,6 +224,16 @@ module {
     private func fileSubscription(item: SubscriptionRecord) : () {
       ignore BTree.insert(state.subscriptionsByNamespace, Text.compare, item.namespace, item.id);
       ignore BTree.insert(state.subscriptions, Nat.compare, item.id, item);
+    };
+
+    private func removeSubscription(subscriptionId: Nat) : Bool {
+      let ?subscription = BTree.get(state.subscriptions, Nat.compare, subscriptionId) else {
+        return false;
+      };
+
+      ignore BTree.delete(state.subscriptionsByNamespace, Text.compare, subscription.namespace);
+      ignore BTree.delete(state.subscriptions, Nat.compare, subscriptionId);
+      true;
     };
 
     /**
@@ -325,7 +351,7 @@ module {
           case(?val) val;
           case(null) "";
         };
-        ignore Map.put<Text, ExecutionItem>(executionListeners, Map.thash, finalNamespace, #Sync(handler) : ExecutionItem);
+        Map.put<Text, ExecutionItem>(executionListeners, Map.thash, finalNamespace, #Sync(handler) : ExecutionItem);
 
         if(finalNamespace == ""){
           defaultHandler := ?(#Sync(handler): ExecutionItem);
@@ -339,7 +365,7 @@ module {
       };
 
       debug d(debug_channel.announce, "                    SUBSCRIBER: registerExecutionListenerAsync " # debug_show(finalNamespace));
-      ignore Map.put<Text, ExecutionItem>(executionListeners, Map.thash, finalNamespace, #Async(handler) : ExecutionItem);
+      Map.put<Text, ExecutionItem>(executionListeners, Map.thash, finalNamespace, #Async(handler) : ExecutionItem);
 
       if(finalNamespace == ""){
         defaultHandler := ?(#Async(handler): ExecutionItem)
@@ -347,7 +373,7 @@ module {
     };
 
     public func removeExecutionListener(namespace: Text) : () {
-      ignore Map.remove<Text, ExecutionItem>(executionListeners, Map.thash, namespace);
+      Map.remove<Text, ExecutionItem>(executionListeners, Map.thash, namespace);
     };
 
     private func secretWait() : async () {};
@@ -437,7 +463,8 @@ module {
           return;
         };
 
-        state.icrc85.activeActions := state.icrc85.activeActions + items.size();
+        // CC-11 fix: removed batch-level activeActions increment here.
+        // Each item is self-called and incremented individually at line 372.
 
         let subscriptionsHandled = Set.new<Nat>();
 
@@ -770,8 +797,34 @@ module {
           Cycles.add<system>(cycles);
         };
 
-        //add clycles
-        ignore await broadcaster.icrc72_confirm_notifications(Buffer.toArray(list));
+        // CC-03 fix: wrap in try/catch so failed confirmations are re-queued
+        try{
+          ignore await broadcaster.icrc72_confirm_notifications(Buffer.toArray(list));
+        } catch(e){
+          debug d(debug_channel.handleNotification, "                    SUBSCRIBER: Error sending confirmations to " # debug_show(thisItem.0) # " : " # Error.message(e));
+          // Re-add failed confirmations back to the accumulator for retry
+          let accumulator = switch(BTree.get(state.confirmAccumulator, Principal.compare, thisItem.0)){
+            case(null){
+              let newVector = Vector.new<(Nat,Nat)>();
+              ignore BTree.insert(state.confirmAccumulator, Principal.compare, thisItem.0, newVector);
+              newVector;
+            };
+            case(?val) val;
+          };
+          for(thisEntry in Vector.vals(thisItem.1)){
+            Vector.add(accumulator, thisEntry);
+          };
+          // Schedule a retry drain
+          if(state.confirmTimer == null){
+            state.confirmTimer := do{
+              let tid = environment.tt.setActionASync<system>(natNow() + THREE_SECONDS, {
+                    actionType = CONST.subscriber.timers.sendConfirmations;
+                    params = to_candid([]);
+                  }, FIVE_MINUTES);
+              ?tid.id;
+            };
+          };
+        };
       };
       return #awaited(actionId);
     };
@@ -992,6 +1045,11 @@ module {
       result;
     };
 
+    public func icrc72_handle_notification_trusted<system>(caller: Principal, items : [EventNotification]) : async* ?ICRC16 {
+      await* icrc72_handle_notification(caller, items);
+      null;
+    };
+
     /**
      * Request a replay of events for specified namespaces and ranges.
      * This function registers replay requests with the ICRC77 orchestrator
@@ -1076,6 +1134,15 @@ module {
     };
 
     var _isInit = false;
+    var _listenersRegistered = false;
+
+    public func registerListeners() : () {
+      if(_listenersRegistered) return;
+      _listenersRegistered := true;
+      debug d(debug_channel.startup, "                    SUBSCRIBER: Registering execution listeners");
+      registerExecutionListenerAsync(?(CONST.subscriber.sys # Principal.toText(canister)), handleBroadcasterEvents);
+      environment.tt.registerExecutionListenerAsync(?CONST.subscriber.timers.sendConfirmations, drainConfirmations);
+    };
 
     //register subscription for the system events
     public func initializeSubscriptions() : async() {
@@ -1084,15 +1151,20 @@ module {
       _isInit := true;
       debug d(debug_channel.startup, "                    SUBSCRIBER: initSubscriber");
 
-      registerExecutionListenerAsync(?(CONST.subscriber.sys # Principal.toText(canister)), handleBroadcasterEvents);
+      // CC-09 fix: wrap registerSubscriptions in try/catch so _isInit resets on failure
+      let subscriptionResult = try{
+        await registerSubscriptions([{
+          namespace = CONST.subscriber.sys # Principal.toText(canister);
+          config = [];
+          memo = null
+        }]);
+      } catch(e){
+        _isInit := false;
+        state.error := ?("Error registering subscriber subscriptions: " # Error.message(e));
+        return;
+      };
 
-      environment.tt.registerExecutionListenerAsync(?CONST.subscriber.timers.sendConfirmations, drainConfirmations); 
-
-      let subscriptionResult = await registerSubscriptions([{
-        namespace = CONST.subscriber.sys # Principal.toText(canister);
-        config = [];
-        memo = null
-      }]);
+      registerListeners();
 
       debug d(debug_channel.startup, "                    SUBSCRIBER: subscriptionResult " # debug_show(subscriptionResult));
 
@@ -1100,7 +1172,8 @@ module {
       let validBroadcasters = try{
         await Orchestrator.icrc72_get_valid_broadcaster();
       } catch(e){
-        //how to dea with this?
+        // CC-09 fix: reset _isInit so initialization can be retried
+        _isInit := false;
         debug d(debug_channel.startup, "                    SUBSCRIBER: error getting valid broadcasters " # Error.message(e));
         state.error := ?Error.message(e);
         return;
@@ -1182,7 +1255,7 @@ module {
             });
         };
 
-        var results = Vector.new<SubscriptionUpdateResult>();
+        let results = Vector.new<SubscriptionUpdateResult>();
         let updateCount = orchestratorResults.size();
 
         let subsUpdated = Set.new<Nat>();
@@ -1258,6 +1331,62 @@ module {
 
         return Vector.toArray(results);
     };
+
+  /**
+   * Delete existing subscriptions.
+   *
+   * @param requests - A list of SubscriptionDeleteRequest specifying which subscriptions to remove.
+   * @returns A list of SubscriptionDeleteResult indicating success or failure for each delete.
+   */
+  public func deleteSubscription(requests: [SubscriptionDeleteRequest]) : async* [SubscriptionDeleteResult] {
+    debug d(debug_channel.announce, "                    SUBSCRIBER: deleteSubscription called with " # debug_show(requests.size()) # " deletes");
+
+    let orchestratorResults: [SubscriptionDeleteResult] = try {
+      await Orchestrator.icrc72_delete_subscription(requests);
+    } catch(err) {
+      debug d(debug_channel.announce, "                    SUBSCRIBER: Failed to notify Orchestrator: " # Error.message(err));
+      state.error := ?("Failed to communicate with Orchestrator: " # Error.message(err));
+      return Array.map<SubscriptionDeleteRequest, SubscriptionDeleteResult>(requests, func(_) : SubscriptionDeleteResult {
+        ?#Err(#GenericError { error_code = 0; message = "Orchestrator communication failure" });
+      });
+    };
+
+    let results = Vector.new<SubscriptionDeleteResult>();
+    let deleteCount = orchestratorResults.size();
+
+    debug d(debug_channel.announce, "                    SUBSCRIBER: deleteSubscription received " # debug_show(deleteCount) # " results");
+
+    if(deleteCount == 0) {
+      return Vector.toArray(results);
+    };
+
+    label proc for(idx in Iter.range(0, deleteCount - 1)) {
+      debug d(debug_channel.announce, "                    SUBSCRIBER: deleteSubscription processing result " # debug_show(idx));
+      let deleteResult = orchestratorResults[idx];
+      let deleteRequest = requests[idx];
+
+      switch(deleteResult) {
+        case(?#Ok(_)) {
+          if(removeSubscription(deleteRequest.subscriptionId)) {
+            Vector.add(results, ?#Ok(true));
+          } else {
+            Vector.add(results, ?#Err(#NotFound));
+          };
+        };
+        case(?#Err(err)) {
+          debug d(debug_channel.announce, "                    SUBSCRIBER: Orchestrator returned error: " # debug_show(err));
+          Vector.add(results, ?#Err(err));
+        };
+        case(null) {
+          debug d(debug_channel.announce, "                    SUBSCRIBER: Orchestrator returned null: ");
+          Vector.add(results, ?#Err(#GenericError { error_code = 0; message = "Orchestrator returned null" }));
+        };
+      };
+    };
+
+    debug d(debug_channel.announce, "                    SUBSCRIBER: deleteSubscription completed with " # debug_show(Vector.size(results)) # " results");
+    Vector.toArray(results);
+  };
 
     /**
      * Cancel active replay requests.
@@ -1358,7 +1487,7 @@ module {
       debug d(debug_channel.announce, "in schedule cycle share");
       switch(state.icrc85.nextCycleActionId){
         case(?val){
-          switch(Map.get(environment.tt.getState().actionIdIndex, Map.nhash, val)){
+          switch(CoreMap.get(environment.tt.getState().actionIdIndex, Nat.compare, val)){
             case(?_time) {
               //already in the queue
               return;
