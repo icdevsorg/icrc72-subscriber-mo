@@ -8,7 +8,7 @@ import ICRC77Service "ICRC77Service";
 
 import Buffer "mo:base/Buffer";
 import Error "mo:core/Error";
-import Cycles "mo:core/Cycles";
+import Cycles "mo:base/ExperimentalCycles";
 
 import Blob "mo:core/Blob";
 import Int "mo:core/Int";
@@ -17,6 +17,7 @@ import Nat "mo:core/Nat";
 import Principal "mo:core/Principal";
 import Text "mo:core/Text";
 import Time "mo:core/Time";
+import Runtime "mo:core/Runtime";
 import Service "service";
 
 import D "mo:core/Debug";
@@ -179,7 +180,7 @@ module {
     let environment = switch(environment_passed){
       case(?val) val;
       case(null) {
-        D.trap("Environment is required");
+        Runtime.trap("Environment is required");
       };
     };
 
@@ -190,7 +191,7 @@ module {
             foundState;
           };
           case (_) {
-            D.trap("unexpected subscriber migration state during initialization");
+            Runtime.trap("unexpected subscriber migration state during initialization");
           };
         };
       };
@@ -200,7 +201,7 @@ module {
             foundState;
           };
           case (_) {
-            D.trap("unexpected subscriber migration state during restore");
+            Runtime.trap("unexpected subscriber migration state during restore");
           };
         };
       };
@@ -1267,7 +1268,7 @@ module {
         };
 
         // Iterate over each update result
-        label proc for(idx in Iter.range(0, updateCount-1)) {
+        label proc for(idx in Nat.range(0, updateCount)) {
             debug d(debug_channel.announce, "                    SUBSCRIBER: updateSubscription processing result " # debug_show(idx));
             let updateResult = orchestratorResults[idx];
             let updateRequest = updates[idx];
@@ -1359,7 +1360,7 @@ module {
       return Vector.toArray(results);
     };
 
-    label proc for(idx in Iter.range(0, deleteCount - 1)) {
+    label proc for(idx in Nat.range(0, deleteCount)) {
       debug d(debug_channel.announce, "                    SUBSCRIBER: deleteSubscription processing result " # debug_show(idx));
       let deleteResult = orchestratorResults[idx];
       let deleteRequest = requests[idx];

@@ -17,7 +17,7 @@ champ-map = "0.1.0"
 
 [package]
 name = "icrc72-subscriber-mo"
-version = "0.0.2"
+version = "0.0.3"
 description = "manage subscriptions for icrc72"
 repository = "https://github.com/icdevsorg/icrc72-subscriber-mo"
 keywords = [ "pubsub" ]
