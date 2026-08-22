@@ -6,7 +6,7 @@ module {
     custom = [
       {
         key = "namespace";
-        value = #text("com.panindustrial.libraries.icrc72subscriber");
+        value = #text("org.icdevs.libraries.icrc72subscriber");
       },
       {
         key = "principal";

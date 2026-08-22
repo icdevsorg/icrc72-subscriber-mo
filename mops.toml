@@ -1,23 +1,26 @@
-dev-dependencies = { }
+[dev-dependencies]
+bench = "2.0.1"
+base = "0.16.0"
 
 [dependencies]
-base = "0.13.6"
-core = "2.3.1"
+base = "0.16.0"
+core = "2.4.0"
 stableheapbtreemap = "1.5.0"
 star = "0.1.1"
 map = "9.0.1"
-vector = "0.4.0"
-ovs-fixed = "0.1.2"
-candy = "0.3.0"
+vector = "0.4.6"
+ovs-fixed = "0.2.2"
+candy = "0.3.1"
 class-plus = "0.2.1"
 timer-tool = "0.2.1"
+champ-map = "0.1.0"
 
 [package]
 name = "icrc72-subscriber-mo"
 version = "0.0.2"
 description = "manage subscriptions for icrc72"
-repository = "https://github.com/PanIndustrial-Org/icrc72-subscriber-mo"
+repository = "https://github.com/icdevsorg/icrc72-subscriber-mo"
 keywords = [ "pubsub" ]
 
 [toolchain]
-moc = "1.5.1"
+moc = "1.8.2"

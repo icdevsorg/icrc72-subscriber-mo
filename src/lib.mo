@@ -4,24 +4,23 @@ import BTree "mo:stableheapbtreemap/BTree";
 import OrchestrationService "./orchestratorService";
 import BroadcasterService "./broadcasterService";
 import Star "mo:star/star";
-import ICRC77Service "../../icrc72-orchestrator.mo/src/ICRC77Service";
+import ICRC77Service "ICRC77Service";
 
 import Buffer "mo:base/Buffer";
-import Error "mo:base/Error";
-import Cycles "mo:base/ExperimentalCycles";
+import Error "mo:core/Error";
+import Cycles "mo:core/Cycles";
 
-import Blob "mo:base/Blob";
-import Int "mo:base/Int";
-import Iter "mo:base/Iter";
-import Nat "mo:base/Nat";
-import Principal "mo:base/Principal";
-import Text "mo:base/Text";
-import Time "mo:base/Time";
+import Blob "mo:core/Blob";
+import Int "mo:core/Int";
+import Iter "mo:core/Iter";
+import Nat "mo:core/Nat";
+import Principal "mo:core/Principal";
+import Text "mo:core/Text";
+import Time "mo:core/Time";
 import Service "service";
 
-import D "mo:base/Debug";
-import Array "mo:base/Array";
-//import ClassPlusLib "../../../../ICDevs/projects/ClassPlus/src/";
+import D "mo:core/Debug";
+import Array "mo:core/Array";
 import ClassPlusLib "mo:class-plus";
 import Conversion = "mo:candy/conversion";
 import Candy = "mo:candy/types";
@@ -1545,15 +1544,49 @@ module {
       debug d(debug_channel.announce, "cycles to share" # debug_show(cyclesToShare));
 
       try{
+        let icrc85Options = switch (environment.advanced) {
+          case (?advanced) ?advanced.icrc85;
+          case (null) null;
+        };
+        let icrc85Environment = {
+          advanced = ?{
+            kill_switch = switch (icrc85Options) {
+              case (?options) options.kill_switch;
+              case (null) null;
+            };
+            handler = null;
+            tree = switch (icrc85Options) {
+              case (?options) options.tree;
+              case (null) null;
+            };
+          };
+          var collector = switch (icrc85Options) {
+            case (?options) options.collector;
+            case (null) null;
+          };
+          var org_icdevs_timer_tool = ?environment.tt;
+        };
         await* ovsfixed.shareCycles<system>({
-          environment = do?{environment.advanced!.icrc85};
-          namespace = "com.panindustrial.libraries.icrc72subscriber";
+          environment = icrc85Environment;
+          namespace = "org.icdevs.libraries.icrc72subscriber";
           actions = actions;
           schedule = func <system>(period: Nat) : async* (){
             let result = environment.tt.setActionSync<system>(Int.abs(Time.now()) + period, {actionType = "icrc85:ovs:shareaction:icrc72subscriber"; params = Blob.fromArray([]);});
             state.icrc85.nextCycleActionId := ?result.id;
           };
           cycles = cyclesToShare;
+          period = switch (icrc85Options) {
+            case (?options) options.period;
+            case (null) null;
+          };
+          asset = switch (icrc85Options) {
+            case (?options) options.asset;
+            case (null) null;
+          };
+          platform = switch (icrc85Options) {
+            case (?options) options.platform;
+            case (null) null;
+          };
         });
       } catch(e){
         debug d(debug_channel.announce, "error sharing cycles" # Error.message(e));

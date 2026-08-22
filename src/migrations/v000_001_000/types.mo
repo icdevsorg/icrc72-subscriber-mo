@@ -8,7 +8,7 @@ import BTreeLib "mo:stableheapbtreemap/BTree";
 import SetLib "mo:core/Set";
 import Iter "mo:core/Iter";
 import Order "mo:core/Order";
-import CM "../../../../../../ICDevs/projects/icrc-fungible-group/champ_map/src/lib";
+import CM "mo:champ-map";
 import TTLib "mo:timer-tool";
 // please do not import any types from your project outside migrations folder here
 // it can lead to bugs when you change those types later, because migration types should not be changed
